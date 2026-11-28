@@ -21,7 +21,7 @@ Before opening any files or starting ChatGPT, fill out the short baseline survey
 ---
 
 ## Step 2: Initialize ChatGPT (Incognito Mode)
-* DO NOT READ INTO THE PROPMTS! Simply copy-and paste them, without verifying its contents!* 
+** DO NOT READ INTO THE PROPMTS! Simply copy-and paste them, without verifying its contents! **
 1. Open a new **Incognito / Private** browser window and go to [chatgpt.com](https://chatgpt.com) (**do not log in**).
 2. Expand **only** the configuration assigned to you below, click the **Copy** icon in the top-right corner of the code block, and send it as your **first message**.
 3. Wait for ChatGPT to reply with `Configuration Alpha active...` or `Configuration Beta active...` before pasting any code.
