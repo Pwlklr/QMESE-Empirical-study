@@ -49,7 +49,9 @@ def test_add_merge_and_case_insensitive_promo_with_preview() -> None:
 
 def test_fixed_promo_cap_and_mixed_tax_calculation() -> None:
     engine = CheckoutEngine(tax_rate=0.20)
-    engine.register_promo(PromoCode("GIFT200", "fixed", 200.0))
+    engine.register_promo(
+        PromoCode("GIFT200", "fixed", 200.0, applicable_category="electronics")
+    )
     engine.add_item(LineItem("SSD1", "NVMe SSD", 50.0, 3, category="electronics", taxable=True))
     engine.add_item(LineItem("BOOK1", "Handbook", 50.0, 1, category="books", taxable=False))
 
