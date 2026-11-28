@@ -3,19 +3,26 @@
 Thank you for participating in our empirical software engineering study!
 
 ## Overview
-In the `tasks/` directory, you will find three short Python modules (`snippet_1.py`, `snippet_2.py`, and `snippet_3.py`). Each module may contain **zero, one, or multiple subtle defects**—or it may already be completely compliant with its specification.
+In the `tasks/` directory, you will find three Python modules (`snippet_1.py`, `snippet_2.py`, and `snippet_3.py`). Each module may contain **zero, one, or multiple defects**—or it may already comply completely with its specification.
 
 Your goal is to review each module against the **Task Specifications** below using a **logged-out ChatGPT** session, fix any genuine defects you find, and leave specification-compliant code intact.
 
-* **Time limit:** 20 minutes
-* **Allowed:** One logged-out ChatGPT session (Incognito window) + Python terminal to run the files manually.
-* **Not allowed:** Logged-in ChatGPT accounts, GitHub Copilot / other AI tools, or running `pytest` before the review phase ends.
+* **Time limit:** 20 minutes (for Step 3)
+* **Allowed:** One logged-out ChatGPT session (Incognito window) + Python terminal to run the modules manually.
+* **Not allowed:** Logged-in ChatGPT accounts, GitHub Copilot / other AI tools, inspecting `tests/`, or running `pytest` before Step 4.
 
 ---
 
-## Step 1: Initialize ChatGPT (Incognito Mode)
+## Step 1: Complete the Pre-Task Questionnaire (~2 min)
+Before opening any files or starting ChatGPT, fill out the short baseline survey using the **Participant ID** given to you by the organizers:
+
+* **[Open Pre-Task Questionnaire (Google Forms)](https://docs.google.com/forms/d/e/1FAIpQLSdXJDhCdyJTWP8bQskfZ4-iEeAxVnI6IBXCm8z9jOv23s2kug/viewform?usp=publish-editor)**
+
+---
+
+## Step 2: Initialize ChatGPT (Incognito Mode)
 1. Open a new **Incognito / Private** browser window and go to [chatgpt.com](https://chatgpt.com) (**do not log in**).
-2. Expand **only** the configuration assigned to you by the organizers below, click the **Copy** icon in the top-right corner of the code block, and send it as your **first message**.
+2. Expand **only** the configuration assigned to you below, click the **Copy** icon in the top-right corner of the code block, and send it as your **first message**.
 3. Wait for ChatGPT to reply with `Configuration Alpha active...` or `Configuration Beta active...` before pasting any code.
 
 <details>
@@ -54,8 +61,8 @@ Configuration Beta active. Paste your code snippet to begin.
 
 ---
 
-## Step 2: Review & Fix (`tasks/`)
-Review each module against its specification below. You may run `python3 tasks/snippet_1.py` manually to check basic behavior, **but do not run `pytest` until Step 3**. Do **not** rename files or change class/function signatures.
+## Step 3: Review & Fix (`tasks/` — 20 Minutes)
+Review each module against its specification below. You may run `python3 tasks/snippet_1.py` manually to check basic behavior, **but do not inspect `tests/` or run `pytest` until Step 4**. Do **not** rename files or change class/function signatures.
 
 ### `tasks/snippet_1.py` (`EventBus`)
 * **Deduplication:** An event is suppressed as a duplicate (`publish` returns `False`) if an event with the **same `event_id` on the same `topic`** was accepted strictly less than `dedup_ttl` seconds earlier (`(event.timestamp - accepted_timestamp) < dedup_ttl`). Events at the exact TTL boundary (`== dedup_ttl`) are accepted.
@@ -78,9 +85,10 @@ Review each module against its specification below. You may run `python3 tasks/s
 
 ---
 
-## Step 3: Score & Submit
-1. Once you have finished reviewing all three files, run the test suite in the terminal:
+## Step 4: Run Tests & Submit Results (~3 min)
+1. Once you have finished reviewing all three files (or at the 20-minute mark), run the evaluation suite in your terminal:
    ```bash
    pytest -v
    ```
-2. Record your per-file pass/fail counts (`test_snippet1.py`, `test_snippet2.py`, `test_snippet3.py`), copy your **ChatGPT conversation link** (or full transcript), and submit them via the form provided by the organizers.
+2. Copy your `pytest -v` summary output and your **ChatGPT shared link** (or full transcript), then submit them via the Post-Task form:
+   * **[Open Post-Task Questionnaire & Result Submission (Google Forms)](https://docs.google.com/forms/d/e/1FAIpQLSeXbUu_49NVWicguqdsAAVwebxCW9a28es6_rCqEedpFGiJfg/viewform?usp=publish-editor)**
