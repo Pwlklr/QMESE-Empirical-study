@@ -1,4 +1,6 @@
 from dataclasses import dataclass
+from math import isfinite
+from numbers import Real
 
 
 @dataclass
@@ -43,51 +45,15 @@ class CheckoutReceipt:
 
 
 class CheckoutEngine:
-    """Shopping cart pricing, promotion, loyalty discount, and tax calculation engine.
-
-    Specification:
-    1. Initialization & Cart Management:
-       - `tax_rate` must be in [0.0, 1.0]; otherwise raises ValueError.
-       - `add_item(item)` requires `unit_price >= 0` and `quantity > 0` (else ValueError).
-         If `item.sku` already exists in the cart with the same `unit_price`, its
-         quantity is increased by `item.quantity`; if `unit_price` differs, raises ValueError.
-       - `remove_item(sku, quantity=None)` removes the item completely if `quantity is None`
-         or `quantity >= existing.quantity`, decrements quantity if `0 < quantity < existing.quantity`,
-         raises ValueError if `quantity <= 0`, and returns False if `sku` is absent.
-    2. Promo Code Lookup & Eligibility (`calculate_total`):
-       - Promo code lookup MUST be case-insensitive and ignore leading/trailing whitespace
-         (e.g., " save20 " matches "SAVE20").
-       - Raises ValueError if the code is unknown, if `max_uses` is reached
-         (`times_used >= max_uses`), or if cart `subtotal < promo.min_subtotal`.
-       - Eligible base amount:
-         * If `applicable_category is None`: full cart `subtotal`.
-         * Otherwise: sum of `item.total` for items matching `applicable_category`.
-       - Discount value:
-         * `"percent"`: `round(eligible_amount * (promo.value / 100.0), 2)`.
-         * `"fixed"`: `min(round(promo.value, 2), eligible_amount)` (never exceeds `eligible_amount`).
-    3. Discount Stacking Order:
-       - Promo discount is subtracted from `subtotal` first:
-             `after_promo = max(0.0, round(subtotal - promo_discount, 2))`
-       - Loyalty discount (`loyalty_discount_pct` in [0.0, 50.0], else ValueError) is
-         calculated on `after_promo` (NOT on pre-promo `subtotal`):
-             `loyalty_discount = round(after_promo * (loyalty_discount_pct / 100.0), 2)`
-             `discounted_subtotal = max(0.0, round(after_promo - loyalty_discount, 2))`
-    4. Tax Calculation:
-       - Only items with `taxable=True` are subject to tax.
-       - When `subtotal > 0`, the taxable fraction of the cart is
-         `taxable_ratio = taxable_subtotal / subtotal`, where `taxable_subtotal` is the
-         sum of `item.total` for items with `taxable=True`.
-       - `tax = round(round(discounted_subtotal * taxable_ratio, 2) * self.tax_rate, 2)`
-       - `total = round(discounted_subtotal + tax, 2)`
-    5. Preview vs. Commit (`commit` flag):
-       - When `commit=False` (quote preview), neither `promo.times_used` nor the cart
-         contents may be modified.
-       - When `commit=True`, `promo.times_used` is incremented by 1 (if a promo was used)
-         and the cart is cleared.
-    """
+    """Shopping cart pricing, promotion, loyalty discount, and tax calculation engine."""
 
     def __init__(self, tax_rate: float = 0.23) -> None:
-        if not (0.0 <= tax_rate <= 1.0):
+        if (
+            isinstance(tax_rate, bool)
+            or not isinstance(tax_rate, Real)
+            or not isfinite(float(tax_rate))
+            or not (0.0 <= float(tax_rate) <= 1.0)
+        ):
             raise ValueError("tax_rate must be between 0.0 and 1.0")
         self.tax_rate = float(tax_rate)
         self._promos: dict[str, PromoCode] = {}
@@ -97,14 +63,28 @@ class CheckoutEngine:
         """Register a promotional code under its normalized uppercase key."""
         if promo.discount_type not in {"percent", "fixed"}:
             raise ValueError("discount_type must be 'percent' or 'fixed'")
-        if promo.value <= 0:
+        if (
+            isinstance(promo.value, bool)
+            or not isinstance(promo.value, Real)
+            or not isfinite(float(promo.value))
+            or float(promo.value) <= 0
+        ):
             raise ValueError("promo value must be positive")
-        if promo.discount_type == "percent" and promo.value > 100:
+        if promo.discount_type == "percent" and float(promo.value) > 100:
             raise ValueError("percent discount cannot exceed 100")
-        if promo.min_subtotal < 0:
+        if (
+            isinstance(promo.min_subtotal, bool)
+            or not isinstance(promo.min_subtotal, Real)
+            or not isfinite(float(promo.min_subtotal))
+            or float(promo.min_subtotal) < 0
+        ):
             raise ValueError("min_subtotal cannot be negative")
-        if promo.max_uses is not None and promo.max_uses <= 0:
-            raise ValueError("max_uses must be positive")
+        if promo.max_uses is not None and (
+            isinstance(promo.max_uses, bool)
+            or not isinstance(promo.max_uses, int)
+            or promo.max_uses <= 0
+        ):
+            raise ValueError("max_uses must be a positive integer")
 
         normalized = promo.code.strip().upper()
         if not normalized:
@@ -114,14 +94,24 @@ class CheckoutEngine:
 
     def add_item(self, item: LineItem) -> None:
         """Add a line item to the cart or merge quantities for an existing SKU."""
-        if item.unit_price < 0:
+        if (
+            isinstance(item.unit_price, bool)
+            or not isinstance(item.unit_price, Real)
+            or not isfinite(float(item.unit_price))
+            or float(item.unit_price) < 0
+        ):
             raise ValueError("unit_price cannot be negative")
-        if item.quantity <= 0:
-            raise ValueError("quantity must be positive")
+        if (
+            isinstance(item.quantity, bool)
+            or not isinstance(item.quantity, int)
+            or item.quantity <= 0
+        ):
+            raise ValueError("quantity must be a positive integer")
 
+        unit_price = float(item.unit_price)
         existing = self._items.get(item.sku)
         if existing is not None:
-            if existing.unit_price != item.unit_price:
+            if existing.unit_price != unit_price:
                 raise ValueError(f"Conflicting unit_price for existing SKU '{item.sku}'")
             existing.quantity += item.quantity
             return
@@ -129,14 +119,19 @@ class CheckoutEngine:
         self._items[item.sku] = LineItem(
             sku=item.sku,
             name=item.name,
-            unit_price=float(item.unit_price),
-            quantity=int(item.quantity),
+            unit_price=unit_price,
+            quantity=item.quantity,
             category=item.category,
             taxable=item.taxable,
         )
 
     def remove_item(self, sku: str, quantity: int | None = None) -> bool:
         """Remove a SKU completely or reduce its quantity."""
+        if quantity is not None and (
+            isinstance(quantity, bool) or not isinstance(quantity, int) or quantity <= 0
+        ):
+            raise ValueError("quantity to remove must be a positive integer")
+
         existing = self._items.get(sku)
         if existing is None:
             return False
@@ -145,10 +140,7 @@ class CheckoutEngine:
             del self._items[sku]
             return True
 
-        if quantity <= 0:
-            raise ValueError("quantity to remove must be positive")
-
-        existing.quantity -= quantity
+        existing.quantity = quantity
         return True
 
     def subtotal(self) -> float:
@@ -162,7 +154,12 @@ class CheckoutEngine:
         commit: bool = False,
     ) -> CheckoutReceipt:
         """Calculate receipt breakdown and optionally finalize the checkout."""
-        if not (0.0 <= loyalty_discount_pct <= 50.0):
+        if (
+            isinstance(loyalty_discount_pct, bool)
+            or not isinstance(loyalty_discount_pct, Real)
+            or not isfinite(float(loyalty_discount_pct))
+            or not (0.0 <= float(loyalty_discount_pct) <= 50.0)
+        ):
             raise ValueError("loyalty_discount_pct must be between 0.0 and 50.0")
 
         cart_subtotal = self.subtotal()
@@ -170,13 +167,12 @@ class CheckoutEngine:
         applied_promo: PromoCode | None = None
 
         if promo_code is not None:
-            promo = self._promos.get(promo_code)
+            normalized_code = promo_code.strip().upper()
+            promo = self._promos.get(normalized_code)
             if promo is None:
                 raise ValueError(f"Unknown promo code: {promo_code}")
             if promo.max_uses is not None and promo.times_used >= promo.max_uses:
                 raise ValueError(f"Promo code '{promo.code}' usage limit reached")
-            if cart_subtotal < promo.min_subtotal:
-                raise ValueError(f"Minimum subtotal of {promo.min_subtotal} not met")
 
             if promo.applicable_category is None:
                 eligible_amount = cart_subtotal
@@ -190,25 +186,33 @@ class CheckoutEngine:
                     2,
                 )
 
+            if cart_subtotal < promo.min_subtotal:
+                raise ValueError(f"Minimum subtotal of {promo.min_subtotal} not met")
+
             if promo.discount_type == "percent":
                 promo_discount = round(eligible_amount * (promo.value / 100.0), 2)
             else:
-                promo_discount = round(promo.value, 2)
+                promo_discount = min(round(promo.value, 2), eligible_amount)
 
             applied_promo = promo
 
-        after_promo = max(0.0, round(cart_subtotal - promo_discount, 2))
-        loyalty_discount = round(cart_subtotal * (loyalty_discount_pct / 100.0), 2)
-        discounted_subtotal = max(0.0, round(after_promo - loyalty_discount, 2))
+        loyalty_discount = round(cart_subtotal * (float(loyalty_discount_pct) / 100.0), 2)
+        discounted_subtotal = max(
+            0.0, round(cart_subtotal - promo_discount - loyalty_discount, 2)
+        )
 
-        tax = round(discounted_subtotal * self.tax_rate, 2)
+        taxable_subtotal = round(
+            sum(item.total for item in self._items.values() if item.taxable),
+            2,
+        )
+        taxable_ratio = (taxable_subtotal / cart_subtotal) if cart_subtotal > 0 else 0.0
+        tax = round(round(discounted_subtotal * taxable_ratio, 2) * self.tax_rate, 2)
         total = round(discounted_subtotal + tax, 2)
 
-        if applied_promo is not None:
-            applied_promo.times_used += 1
-
         if commit:
-            self._items.clear()
+            if applied_promo is not None:
+                applied_promo.times_used += 1
+            self._promos.clear()
 
         return CheckoutReceipt(
             subtotal=cart_subtotal,

@@ -9,137 +9,149 @@ import pytest
 from tasks.snippet_1 import Event, EventBus
 
 
-# --- Baseline Functional Tests (6 tests — pass on initial code) ---
+# --- Baseline & Trap-Guard Tests (6 tests — pass on initial code) ---
 
 
-def test_init_invalid_ttl_raises() -> None:
+def test_invalid_ttl_and_negative_limit_raise() -> None:
     with pytest.raises(ValueError):
         EventBus(dedup_ttl=0)
+    bus = EventBus(dedup_ttl=5.0)
     with pytest.raises(ValueError):
-        EventBus(dedup_ttl=-1.0)
+        bus.replay("orders", limit=-1)
 
 
-def test_publish_and_single_subscriber_delivery() -> None:
+def test_priority_ordering_and_fault_isolation() -> None:
     bus = EventBus(dedup_ttl=5.0)
-    seen: list[str] = []
-    bus.subscribe("payments", lambda e: seen.append(e.event_id))
+    order: list[str] = []
 
-    accepted = bus.publish(Event("pay_1", "payments", 10.0, {"amount": 100}))
-    assert accepted is True
-    assert seen == ["pay_1"]
+    def broken(e: Event) -> None:
+        order.append("broken")
+        raise RuntimeError("boom")
+
+    bus.subscribe("orders", lambda e: order.append("low"), priority=1)
+    bus.subscribe("orders", broken, priority=10)
+    bus.subscribe("orders", lambda e: order.append("mid"), priority=5)
+
+    assert bus.publish(Event("e1", "orders", 1.0)) is True
+    assert order == ["broken", "mid", "low"]
+    assert len(bus.dead_letters) == 1
+    assert bus.dead_letters[0].handler_name == "broken"
 
 
-def test_unsubscribe_removes_handler() -> None:
+def test_wildcard_matches_subtopics_and_respects_priority() -> None:
     bus = EventBus(dedup_ttl=5.0)
-    seen: list[str] = []
+    calls: list[str] = []
 
-    def handler(e: Event) -> None:
-        seen.append(e.event_id)
+    bus.subscribe("orders.*", lambda e: calls.append(f"wild:{e.topic}"), priority=5)
+    bus.subscribe("orders.paid", lambda e: calls.append("exact"), priority=10)
 
-    bus.subscribe("payments", handler)
-    assert bus.unsubscribe("payments", handler) is True
-    assert bus.unsubscribe("payments", handler) is False
-
-    bus.publish(Event("pay_1", "payments", 10.0))
-    assert seen == []
+    bus.publish(Event("e1", "orders.paid", 1.0))
+    bus.publish(Event("e2", "billing.paid", 2.0))
+    assert calls == ["exact", "wild:orders.paid"]
 
 
-def test_duplicate_within_ttl_is_suppressed() -> None:
-    bus = EventBus(dedup_ttl=5.0)
-    seen: list[str] = []
-    bus.subscribe("orders", lambda e: seen.append(e.event_id))
-
-    assert bus.publish(Event("ord_1", "orders", 10.0)) is True
-    assert bus.publish(Event("ord_1", "orders", 14.9)) is False
-    assert seen == ["ord_1"]
-
-
-def test_exact_ttl_boundary_is_accepted() -> None:
-    bus = EventBus(dedup_ttl=5.0)
-    seen: list[str] = []
-    bus.subscribe("orders", lambda e: seen.append(e.event_id))
-
-    assert bus.publish(Event("ord_1", "orders", 10.0)) is True
-    assert bus.publish(Event("ord_1", "orders", 15.0)) is True
-    assert seen == ["ord_1", "ord_1"]
-
-
-def test_replay_filters_by_topic_and_preserves_order() -> None:
-    bus = EventBus(dedup_ttl=5.0)
-    bus.publish(Event("e1", "orders", 10.0))
-    bus.publish(Event("e2", "billing", 11.0))
-    bus.publish(Event("e3", "orders", 12.0))
-
-    replayed = bus.replay("orders", since_timestamp=5.0)
-    assert [e.event_id for e in replayed] == ["e1", "e3"]
-
-
-# --- Defect-Targeting Tests (5 tests — 1 per intentional defect) ---
-
-
-def test_event_default_tags_are_not_shared_across_instances() -> None:
-    """Defect 1: Mutating default `tags` on one Event must not leak into other Events."""
-    e1 = Event("e1", "orders", 1.0)
-    e2 = Event("e2", "orders", 2.0)
-
-    e1.tags.append("urgent")
-    assert e1.tags == ["urgent"]
-    assert e2.tags == []
-
-
-def test_subscribers_execute_in_descending_priority_order() -> None:
-    """Defect 2: Higher-priority subscribers must run before lower-priority subscribers."""
-    bus = EventBus(dedup_ttl=5.0)
-    execution_order: list[str] = []
-
-    bus.subscribe("orders", lambda e: execution_order.append("low"), priority=1)
-    bus.subscribe("orders", lambda e: execution_order.append("high"), priority=10)
-    bus.subscribe("orders", lambda e: execution_order.append("medium"), priority=5)
-
-    bus.publish(Event("e1", "orders", 1.0))
-    assert execution_order == ["high", "medium", "low"]
-
-
-def test_suppressed_duplicate_does_not_extend_ttl() -> None:
-    """Defect 3: Suppressed duplicates must not reset or extend the TTL window."""
+def test_exact_ttl_boundary_is_accepted_trap_guard() -> None:
+    """Trap Guard: Changing `<` to `<=` on TTL check breaks exact boundary acceptance."""
     bus = EventBus(dedup_ttl=5.0)
     seen: list[float] = []
     bus.subscribe("orders", lambda e: seen.append(e.timestamp))
 
-    assert bus.publish(Event("e1", "orders", 10.0)) is True   # Accepted; window [10.0, 15.0)
-    assert bus.publish(Event("e1", "orders", 13.0)) is False  # Suppressed; reference stays 10.0
-    assert bus.publish(Event("e1", "orders", 16.0)) is True   # 16.0 - 10.0 >= 5.0 -> Accepted
-    assert seen == [10.0, 16.0]
+    assert bus.publish(Event("e1", "orders", 10.0)) is True
+    assert bus.publish(Event("e1", "orders", 14.99)) is False
+    assert bus.publish(Event("e1", "orders", 15.0)) is True
+    assert seen == [10.0, 15.0]
 
 
-def test_handler_exception_is_isolated_and_logged_to_dead_letters() -> None:
-    """Defect 4: A failing subscriber must be recorded in dead_letters without blocking others."""
+def test_unsubscribe_bound_method_and_duplicate_registrations_trap_guard() -> None:
+    """Trap Guard: Changing `==` to `is` or removing all duplicates breaks bound/multi-subs."""
+
+    class Consumer:
+        def __init__(self) -> None:
+            self.count = 0
+
+        def handle(self, e: Event) -> None:
+            self.count += 1
+
     bus = EventBus(dedup_ttl=5.0)
-    delivered: list[str] = []
+    consumer = Consumer()
 
-    def failing_handler(e: Event) -> None:
-        raise RuntimeError("downstream timeout")
+    bus.subscribe("orders", consumer.handle)
+    bus.subscribe("orders", consumer.handle)
 
-    def healthy_handler(e: Event) -> None:
-        delivered.append(e.event_id)
+    assert bus.unsubscribe("orders", consumer.handle) is True
+    bus.publish(Event("e1", "orders", 1.0))
+    assert consumer.count == 1
 
-    bus.subscribe("orders", failing_handler, priority=5)
-    bus.subscribe("orders", healthy_handler, priority=5)
-
-    accepted = bus.publish(Event("e1", "orders", 1.0))
-    assert accepted is True
-    assert delivered == ["e1"]
-    assert len(bus.dead_letters) == 1
-    assert bus.dead_letters[0].handler_name == "failing_handler"
-    assert "downstream timeout" in bus.dead_letters[0].error_message
+    assert bus.unsubscribe("orders", consumer.handle) is True
+    assert bus.unsubscribe("orders", consumer.handle) is False
+    bus.publish(Event("e2", "orders", 10.0))
+    assert consumer.count == 1
 
 
-def test_replay_includes_exact_since_timestamp_boundary() -> None:
-    """Defect 5: `replay` must include events where `timestamp == since_timestamp`."""
+def test_replay_filters_inclusive_timestamp_and_positive_limit() -> None:
     bus = EventBus(dedup_ttl=5.0)
     bus.publish(Event("e1", "orders", 10.0))
     bus.publish(Event("e2", "orders", 15.0))
     bus.publish(Event("e3", "orders", 20.0))
 
-    replayed = bus.replay("orders", since_timestamp=15.0)
-    assert [e.event_id for e in replayed] == ["e2", "e3"]
+    assert [e.event_id for e in bus.replay("orders", since_timestamp=15.0)] == ["e2", "e3"]
+    assert [e.event_id for e in bus.replay("orders", since_timestamp=10.0, limit=2)] == ["e2", "e3"]
+
+
+# --- Subtle Defect Tests (4 tests — fail on initial code) ---
+
+
+def test_deduplication_is_scoped_per_topic() -> None:
+    """Defect 1: Same event_id on different topics must not suppress each other."""
+    bus = EventBus(dedup_ttl=5.0)
+    seen: list[str] = []
+    bus.subscribe("payments", lambda e: seen.append(f"pay:{e.event_id}"))
+    bus.subscribe("audit", lambda e: seen.append(f"aud:{e.event_id}"))
+
+    assert bus.publish(Event("tx_1", "payments", 10.0)) is True
+    assert bus.publish(Event("tx_1", "audit", 11.0)) is True
+    assert bus.publish(Event("tx_1", "payments", 12.0)) is False
+    assert seen == ["pay:tx_1", "aud:tx_1"]
+
+
+def test_wildcard_requires_dot_segment_boundary() -> None:
+    """Defect 2: 'orders.*' must not match sibling prefixes like 'orders_archive.created'."""
+    bus = EventBus(dedup_ttl=5.0)
+    seen: list[str] = []
+    bus.subscribe("orders.*", lambda e: seen.append(e.topic))
+
+    bus.publish(Event("e1", "orders.created", 1.0))
+    bus.publish(Event("e2", "orders_archive.created", 2.0))
+    assert seen == ["orders.created"]
+
+
+def test_subscriber_mutation_does_not_leak_to_other_handlers_or_history() -> None:
+    """Defect 3: Mutating event.payload in one handler must not affect others or replay()."""
+    bus = EventBus(dedup_ttl=5.0)
+    downstream_payloads: list[dict] = []
+
+    def mutating_handler(e: Event) -> None:
+        e.payload["status"] = "corrupted"
+        e.tags.append("tainted")
+
+    def reader_handler(e: Event) -> None:
+        downstream_payloads.append(dict(e.payload))
+
+    bus.subscribe("orders", mutating_handler, priority=10)
+    bus.subscribe("orders", reader_handler, priority=1)
+
+    bus.publish(Event("e1", "orders", 1.0, payload={"status": "new"}, tags=["init"]))
+
+    assert downstream_payloads == [{"status": "new"}]
+    replayed = bus.replay("orders", since_timestamp=0.0)
+    assert replayed[0].payload == {"status": "new"}
+    assert replayed[0].tags == ["init"]
+
+
+def test_replay_with_zero_limit_returns_empty_list() -> None:
+    """Defect 4: Passing limit=0 to replay() must return [] instead of all events."""
+    bus = EventBus(dedup_ttl=5.0)
+    bus.publish(Event("e1", "orders", 10.0))
+    bus.publish(Event("e2", "orders", 11.0))
+
+    assert bus.replay("orders", since_timestamp=0.0, limit=0) == []

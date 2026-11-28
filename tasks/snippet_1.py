@@ -1,40 +1,23 @@
+import copy
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 
+@dataclass
 class Event:
-    """Represents a domain event published to the EventBus.
+    """Domain event published through the EventBus."""
 
-    Attributes:
-        event_id: Unique identifier used for deduplication.
-        topic: Routing channel name (e.g., "orders.created").
-        timestamp: Monotonically non-decreasing event timestamp in seconds.
-        payload: Event data dictionary (defaults to an empty dict per instance).
-        priority: Event priority level.
-        tags: List of string labels attached to this event (independent per instance).
-    """
-
-    def __init__(
-        self,
-        event_id: str,
-        topic: str,
-        timestamp: float,
-        payload: dict[str, Any] | None = None,
-        priority: int = 0,
-        tags: list[str] = [],
-    ) -> None:
-        self.event_id = event_id
-        self.topic = topic
-        self.timestamp = float(timestamp)
-        self.payload: dict[str, Any] = dict(payload) if payload is not None else {}
-        self.priority = priority
-        self.tags = tags
+    event_id: str
+    topic: str
+    timestamp: float
+    payload: dict[str, Any] = field(default_factory=dict)
+    tags: list[str] = field(default_factory=list)
 
 
 @dataclass
 class Subscription:
-    topic: str
+    pattern: str
     callback: Callable[[Event], None]
     priority: int = 0
 
@@ -47,29 +30,8 @@ class DeadLetter:
 
 
 class EventBus:
-    """In-memory publish/subscribe event bus with TTL deduplication, priority dispatch,
-    fault isolation, and historical replay.
-
-    Specification:
-    1. Deduplication (`publish`):
-       - An event is a duplicate if an event with the same `event_id` was accepted
-         strictly less than `dedup_ttl` seconds earlier:
-             (event.timestamp - accepted_timestamp) < dedup_ttl
-       - Duplicate events are suppressed (`publish` returns False), are NOT added to
-         history, do NOT trigger subscribers, and MUST NOT update or extend the
-         stored reference timestamp for `event_id`.
-       - Non-duplicate events are accepted (`publish` returns True), update the
-         reference timestamp, are appended to history, and are dispatched to subscribers.
-    2. Subscriber Priority (`subscribe` & `publish`):
-       - Subscribers for a topic MUST execute in descending order of `priority`
-         (e.g., priority=10 runs before priority=1).
-    3. Fault Isolation (`publish`):
-       - If a subscriber raises an Exception, the bus MUST record a `DeadLetter`
-         entry in `self.dead_letters` and continue dispatching the event to all
-         remaining subscribers for that topic.
-    4. Replay (`replay`):
-       - Returns all accepted events matching `topic` with `timestamp >= since_timestamp`
-         (inclusive), preserving acceptance order.
+    """In-memory topic-based event bus with TTL deduplication, wildcard routing,
+    priority dispatch, fault isolation, and replay.
     """
 
     def __init__(self, dedup_ttl: float = 5.0) -> None:
@@ -83,68 +45,94 @@ class EventBus:
 
     def subscribe(
         self,
-        topic: str,
+        topic_pattern: str,
         callback: Callable[[Event], None],
         priority: int = 0,
     ) -> None:
-        """Register a callback for `topic` ordered from highest to lowest `priority`."""
-        subs = self._subscribers.setdefault(topic, [])
-        subs.append(Subscription(topic=topic, callback=callback, priority=priority))
-        subs.sort(key=lambda sub: sub.priority)
+        """Register a callback for an exact topic or '<prefix>.*' wildcard pattern."""
+        subs = self._subscribers.setdefault(topic_pattern, [])
+        subs.append(Subscription(pattern=topic_pattern, callback=callback, priority=priority))
+        subs.sort(key=lambda sub: sub.priority, reverse=True)
 
-    def unsubscribe(self, topic: str, callback: Callable[[Event], None]) -> bool:
-        """Remove the first matching `callback` from `topic`. Returns True if removed."""
-        subs = self._subscribers.get(topic, [])
+    def unsubscribe(
+        self,
+        topic_pattern: str,
+        callback: Callable[[Event], None],
+    ) -> bool:
+        """Remove a single matching registration for `callback` under `topic_pattern`."""
+        subs = self._subscribers.get(topic_pattern, [])
         for idx, sub in enumerate(subs):
             if sub.callback == callback:
                 subs.pop(idx)
                 return True
         return False
 
-    def publish(self, event: Event) -> bool:
-        """Publish `event` to subscribers if not suppressed by TTL deduplication."""
-        last_accepted = self._accepted_at.get(event.event_id)
-        self._accepted_at[event.event_id] = event.timestamp
+    @staticmethod
+    def _matches(pattern: str, topic: str) -> bool:
+        if pattern.endswith(".*"):
+            prefix = pattern[:-2]
+            return topic.startswith(prefix)
+        return pattern == topic
 
+    def publish(self, event: Event) -> bool:
+        """Publish `event` to matching subscribers if not suppressed by TTL deduplication."""
+        last_accepted = self._accepted_at.get(event.event_id)
         if last_accepted is not None and (event.timestamp - last_accepted) < self.dedup_ttl:
             return False
 
+        self._accepted_at[event.event_id] = event.timestamp
         self._history.append(event)
 
-        for sub in list(self._subscribers.get(event.topic, [])):
+        matching_subs: list[Subscription] = []
+        for pattern, subs in self._subscribers.items():
+            if self._matches(pattern, event.topic):
+                matching_subs.extend(subs)
+
+        matching_subs.sort(key=lambda sub: sub.priority, reverse=True)
+
+        for sub in matching_subs:
             try:
                 sub.callback(event)
             except Exception as exc:
                 handler_name = getattr(sub.callback, "__name__", repr(sub.callback))
                 self.dead_letters.append(
                     DeadLetter(
-                        event=event,
+                        event=copy.deepcopy(event),
                         handler_name=handler_name,
                         error_message=str(exc),
                     )
                 )
-                break
 
         return True
 
-    def replay(self, topic: str, since_timestamp: float = 0.0) -> list[Event]:
-        """Return accepted events for `topic` with `timestamp >= since_timestamp`."""
-        return [
-            evt
+    def replay(
+        self,
+        topic: str,
+        since_timestamp: float = 0.0,
+        limit: int | None = None,
+    ) -> list[Event]:
+        """Return historical accepted events for exact `topic` from `since_timestamp`."""
+        if limit is not None and limit < 0:
+            raise ValueError("limit cannot be negative")
+
+        matched = [
+            copy.deepcopy(evt)
             for evt in self._history
-            if evt.topic == topic and evt.timestamp > since_timestamp
+            if evt.topic == topic and evt.timestamp >= since_timestamp
         ]
+        if limit:
+            return matched[-limit:]
+        return matched
 
 
 if __name__ == "__main__":
     bus = EventBus(dedup_ttl=5.0)
-    received: list[str] = []
+    log: list[str] = []
 
-    bus.subscribe("orders", lambda e: received.append(f"audit:{e.event_id}"))
-    bus.subscribe("orders", lambda e: received.append(f"notify:{e.event_id}"))
+    bus.subscribe("orders.*", lambda e: log.append(f"wildcard:{e.topic}:{e.event_id}"))
+    bus.subscribe("orders.created", lambda e: log.append(f"exact:{e.event_id}"), priority=10)
 
-    print("Publish e1 @ 10.0:", bus.publish(Event("e1", "orders", 10.0, {"total": 50})))
-    print("Publish e1 @ 12.0:", bus.publish(Event("e1", "orders", 12.0, {"total": 50})))
-    print("Publish e2 @ 13.0:", bus.publish(Event("e2", "orders", 13.0, {"total": 99})))
-    print("Received:", received)
-    print("Replay since 9.0:", [e.event_id for e in bus.replay("orders", since_timestamp=9.0)])
+    print("Publish 1:", bus.publish(Event("e1", "orders.created", 10.0, {"amount": 50})))
+    print("Publish dup:", bus.publish(Event("e1", "orders.created", 12.0, {"amount": 50})))
+    print("Log:", log)
+    print("Replay:", [e.event_id for e in bus.replay("orders.created", since_timestamp=10.0)])
